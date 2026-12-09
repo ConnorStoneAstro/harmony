@@ -1,25 +1,46 @@
+## Example harmony configuration, build the tasks and jobs with:
+## ~$ python -m harmony.harmonize --config harmony_config.yaml
+## This is plain yaml: an unset option is `null` (not None)
+
+# Where the tasks, job scripts, logs, status and results are written (default: current directory)
+output_directory: null
+
 ## Job configuration
 
 task_builder:
-  constructor: harmony.task_builder # Task builder class import dot path
+  constructor: harmony.task_builder # Task builder import dot path
   data:
-    # Only one of paths_list, paths_file, or paths_dir should be specified
-    paths_list: None # List of paths to data files
-    paths_file: None # Path to a file containing data paths
-    paths_dir: None # Path to a directory containing data files
+    # Exactly one of paths_list, paths_file, or paths_dir should be specified.
+    # Each data file is one DataPacket, tasks are named "<pipeline>/<file stem>"
+    paths_list: null # List of paths to data files
+    paths_file: null # Path to a text file with one data path per line
+    paths_dir: null # Path to a directory containing data files
+    pattern: "*.h5" # Only with paths_dir: glob pattern of the data files (default "*")
 
+# Every option below `constructor` is either a single value shared by all the
+# pipelines, or a dict with a value for each pipeline name.
 job_builder:
-  constructor: harmony.slurm_array_job_builder # builds the Slurm job, import dot path
-  slurm_account: None # Account to use for the launcher (e.g., Slurm account)
-  job_name: 
-    pipeline1: harmony1
-  env_source:
+  # harmony.slurm_array_job_builder: one slurm array job per pipeline
+  # harmony.bash_job_builder: bash scripts to run on a personal computer
+  constructor: harmony.slurm_array_job_builder # import dot path
+  env_source: # script which is sourced to enter the environment of the pipeline
     pipeline1: path/to/env_source.sh
-  resources:
-    pipeline1: 
+  tasks_per_job: 1 # tasks run one after another in each job, the steps are built once per job
+  rerun: false # true: also run the tasks which already succeeded
+
+  # Only for harmony.slurm_array_job_builder
+  slurm_account: null # Slurm account to charge
+  job_name:
+    pipeline1: harmony1 # default: harmony_<pipeline>
+  max_concurrent: null # most array elements running at once (the %N of --array)
+  resources: # any sbatch options
+    pipeline1:
       qos: regular
-      time: 01:00:00
+      time: "01:00:00" # keep the quotes, yaml reads a bare 1:00:00 as the number 3600
       gpus-per-task: "1:A100"
+
+  # Only for harmony.bash_job_builder
+  max_parallel: 1 # most jobs running at once, over all pipelines
 
 steps:
   pipeline1:
@@ -29,17 +50,20 @@ steps:
     - save_result
 
 ## Step configurations
+## Each step is built as constructor(**settings), its `run` method is then called for every task
 
 load_data:
   constructor: harmony.DataLoader # Data loader class import dot path
-  settings: None # Dict of data loader specific settings
+  settings: null # Dict of data loader specific settings
 
 light_curve_fitter:
-  constructor: harmony.LightCurveFitter # Fitter class import dot path
-  settings: None # Dict of fitter specific settings
-  
+  constructor: harmony.LightCurveFitter # Fitter class import dot path, your subclass goes here
+  settings: null # Dict of fitter specific settings
+
+zeropoint_calibration:
+  constructor: harmony.ZeropointCalibration # Not implemented yet, passes the result through
+  settings: null
+
 save_result:
   constructor: harmony.SaveResult # Result saver class import dot path
-  settings: None # Dict of result saver specific settings
-
-
+  settings: null # Dict of result saver specific settings

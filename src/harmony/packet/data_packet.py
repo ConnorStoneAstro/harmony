@@ -1,57 +1,66 @@
-from typing import Optional
+from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 
-from harmony import Packet
+from .harmony_packet import Packet, array_field
 
 
+@dataclass(frozen=True, eq=False, kw_only=True)
 class DataPacket(Packet):
     """
     N: number of image cutouts
     H: height of image cutouts (pix)
     W: width of image cutouts (pix)
     P: number of point sources
-    S: number of nearby stars
+    S: number of nearby star cutouts (each belongs to one image, see nearby_star_data_index)
     Hp: height of PSF cutouts (pix, always odd)
     Wp: width of PSF cutouts (pix, always odd)
     Hs: height of nearby star cutouts (pix)
     Ws: width of nearby star cutouts (pix)
     """
 
-    packet_key: str = "data_packet"
+    packet_key: ClassVar[str] = "data_packet"
 
-    data: np.ndarray  # (N, H, W)
-    variance: np.ndarray  # (N, H, W)
-    mask: np.ndarray  # (N, H, W)
+    data: np.ndarray = array_field("N", "H", "W")
+    variance: np.ndarray = array_field("N", "H", "W")
+    mask: np.ndarray = array_field("N", "H", "W")
+    band: str  # photometric band of all the cutouts, e.g. "r"
 
-    instrumental_zeropoint: np.ndarray  # (N,)
-    instrumental_zeropoint_uncertainty: np.ndarray  # (N,)
-    ab_zeropoint: np.ndarray  # (N,)
-    ab_zeropoint_uncertainty: np.ndarray  # (N,)
-    gain: np.ndarray  # (N,)
-    mjd: np.ndarray  # (N,)
-    reference_image_flag: np.ndarray  # (N,) bool, True = no transient
+    instrumental_zeropoint: np.ndarray = array_field("N")
+    instrumental_zeropoint_uncertainty: np.ndarray = array_field("N")
+    ab_zeropoint: np.ndarray = array_field("N")
+    ab_zeropoint_uncertainty: np.ndarray = array_field("N")
+    gain: np.ndarray = array_field("N")
+    mjd: np.ndarray = array_field("N")
+    reference_image_flag: np.ndarray = array_field("N")  # bool, True = no transient
 
-    crval: np.ndarray  # (2,) ra dec
-    crpix: np.ndarray  # (N, 2) 0 indexing, pixel loc of crval
-    CD: np.ndarray  # (N, 2, 2)
+    crval: np.ndarray = array_field(2)  # ra dec
+    crpix: np.ndarray = array_field("N", 2)  # 0 indexing, pixel loc of crval
+    CD: np.ndarray = array_field("N", 2, 2)
 
-    point_source_flux: Optional[np.ndarray] = None  # (P, N)
-    point_source_position: Optional[np.ndarray] = None  # (P, 2) ra dec
+    point_source_flux: np.ndarray | None = array_field("P", "N", optional=True)
+    point_source_position: np.ndarray | None = array_field("P", 2, optional=True)  # ra dec
 
-    psf: Optional[np.ndarray] = None  # (N, Hp, Wp)
-    sky: Optional[np.ndarray] = None  # (N,)
-    sky_uncertainty: Optional[np.ndarray] = None  # (N,)
+    psf: np.ndarray | None = array_field("N", "Hp", "Wp", optional=True)
+    sky: np.ndarray | None = array_field("N", optional=True)
+    sky_uncertainty: np.ndarray | None = array_field("N", optional=True)
 
-    nearby_star_cutouts: Optional[np.ndarray] = None  # (S, Hs, Ws)
-    nearby_star_variance: Optional[np.ndarray] = None  # (S, Hs, Ws)
-    nearby_star_mask: Optional[np.ndarray] = None  # (S, Hs, Ws)
-    nearby_star_positions: Optional[np.ndarray] = None  # (S, 2) ra dec
-    nearby_star_calibration_mag: Optional[np.ndarray] = None  # (S,) PSF wing corrected magnitude
-    nearby_star_calibration_mag_uncertainty: Optional[np.ndarray] = (
-        None  # (S,) PSF wing corrected magnitude
-    )
-    nearby_star_crval: Optional[np.ndarray] = None  # (S, 2) ra dec
-    nearby_star_crpix: Optional[np.ndarray] = None  # (S, 2) 0 indexing, pixel loc of crval
-    nearby_star_CD: Optional[np.ndarray] = None  # (S, 2, 2)
-    nearby_star_data_index: Optional[np.ndarray] = None  # (S,) index s into the data list N
+    nearby_star_cutouts: np.ndarray | None = array_field("S", "Hs", "Ws", optional=True)
+    nearby_star_variance: np.ndarray | None = array_field("S", "Hs", "Ws", optional=True)
+    nearby_star_mask: np.ndarray | None = array_field("S", "Hs", "Ws", optional=True)
+    nearby_star_positions: np.ndarray | None = array_field("S", 2, optional=True)  # ra dec
+    # PSF wing corrected magnitude
+    nearby_star_calibration_mag: np.ndarray | None = array_field("S", optional=True)
+    nearby_star_calibration_mag_uncertainty: np.ndarray | None = array_field("S", optional=True)
+    nearby_star_crval: np.ndarray | None = array_field("S", 2, optional=True)  # ra dec
+    # 0 indexing, pixel loc of crval
+    nearby_star_crpix: np.ndarray | None = array_field("S", 2, optional=True)
+    nearby_star_CD: np.ndarray | None = array_field("S", 2, 2, optional=True)
+    # index into the N images of the image each star cutout was taken from
+    nearby_star_data_index: np.ndarray | None = array_field("S", optional=True)
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.psf is not None and not (self.psf.shape[1] % 2 and self.psf.shape[2] % 2):
+            raise ValueError(f"DataPacket.psf cutouts must have odd sizes, got {self.psf.shape}")

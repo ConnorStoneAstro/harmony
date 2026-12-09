@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "harmony"
+dynamic = ["version"]
+description = "Orchestrator for running supernova light curve fitting codes on common datasets"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Connor Stone" }]
+dependencies = ["numpy", "pyyaml", "h5py"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "pre-commit"]
+
+[tool.hatch.version]
+path = "src/harmony/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harmony"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint.flake8-bugbear]
+# array_field is a dataclasses.field, safe to call for a dataclass default (RUF009)
+extend-immutable-calls = ["harmony.array_field", "harmony.packet.harmony_packet.array_field"]
+
+[tool.mypy]
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = "h5py.*" # h5py has no type stubs
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
