@@ -24,7 +24,11 @@ class DataPacket(Packet):
     variance: np.ndarray  # (N, H, W)
     mask: np.ndarray  # (N, H, W)
 
-    zeropoint: np.ndarray  # (N,)
+    instrumental_zeropoint: np.ndarray  # (N,)
+    instrumental_zeropoint_uncertainty: np.ndarray  # (N,)
+    ab_zeropoint: np.ndarray  # (N,)
+    ab_zeropoint_uncertainty: np.ndarray  # (N,)
+    gain: np.ndarray  # (N,)
     mjd: np.ndarray  # (N,)
     reference_image_flag: np.ndarray  # (N,) bool, True = no transient
 
@@ -43,6 +47,10 @@ class DataPacket(Packet):
     nearby_star_variance: Optional[np.ndarray] = None  # (S, Hs, Ws)
     nearby_star_mask: Optional[np.ndarray] = None  # (S, Hs, Ws)
     nearby_star_positions: Optional[np.ndarray] = None  # (S, 2) ra dec
+    nearby_star_calibration_mag: Optional[np.ndarray] = None  # (S,) PSF wing corrected magnitude
+    nearby_star_calibration_mag_uncertainty: Optional[np.ndarray] = (
+        None  # (S,) PSF wing corrected magnitude
+    )
     nearby_star_crval: Optional[np.ndarray] = None  # (S, 2) ra dec
     nearby_star_crpix: Optional[np.ndarray] = None  # (S, 2) 0 indexing, pixel loc of crval
     nearby_star_CD: Optional[np.ndarray] = None  # (S, 2, 2)

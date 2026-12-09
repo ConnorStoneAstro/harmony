@@ -25,6 +25,7 @@ steps:
   pipeline1:
     - load_data
     - light_curve_fitter
+    - zeropoint_calibration
     - save_result
 
 ## Step configurations
@@ -36,7 +37,7 @@ load_data:
 light_curve_fitter:
   constructor: harmony.LightCurveFitter # Fitter class import dot path
   settings: None # Dict of fitter specific settings
-
+  
 save_result:
   constructor: harmony.SaveResult # Result saver class import dot path
   settings: None # Dict of result saver specific settings
