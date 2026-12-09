@@ -41,8 +41,8 @@ def main(argv=None) -> int:
     out = Path(load_config(args.config)["output_directory"])
     if any(counts["running"] for counts in completion["summary"].values()):
         print(
-            "WARNING: some tasks are marked as running. If their jobs were killed they are "
-            "included in the new jobs, if they are still active wait for them and harmonize again."
+            "WARNING: some tasks are still running (or cannot be checked from this computer), "
+            "they are included in the new jobs. Wait for them to end, then harmonize again."
         )
     print(f"Start the jobs with: {out / 'harmony_run.sh'}")
     return 0

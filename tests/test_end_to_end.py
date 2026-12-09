@@ -146,7 +146,7 @@ def test_harmonize_command(make_config, out, capsys):
 
     write_status(out, "good/SN0", status="running")
     harmonize_main(["--config", str(config)])
-    assert "WARNING: some tasks are marked as running" in capsys.readouterr().out
+    assert "WARNING: some tasks are still running" in capsys.readouterr().out
 
     for name in NAMES:
         write_status(out, f"good/{name}", status="success")

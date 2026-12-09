@@ -98,6 +98,7 @@ def main(argv=None) -> int:
             "status": "running",
             "start_time": datetime.now().isoformat(timespec="seconds"),
             "hostname": socket.gethostname(),
+            "pid": os.getpid(),
             "slurm_job": "_".join(filter(None, slurm_ids)) or None,
         }
         write_status(out, name, **record)

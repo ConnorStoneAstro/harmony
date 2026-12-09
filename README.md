@@ -133,8 +133,14 @@ Table: files in the output directory. `<stem>` is the data file name without its
 
 A task status is `pending` (not started), `running`, `success` or `failed`; a
 failed task records the step that failed, the error and its traceback, and a
-finished task records the time taken by each step. A task still marked `running`
-after its job ended was killed without warning (for example out of memory).
+finished task records the time taken by each step. Each task also records the computer, process id and slurm job it ran in.
+
+A job which is killed outright (out of memory, node failure) cannot report, and
+leaves its task as `running`. `harmony.status` and `harmony.harmonize` find these
+and mark them `failed`: for slurm jobs by asking `squeue` whether the job is
+still in the queue, otherwise by checking the process when called on the
+computer which ran it. A task whose job cannot be checked from where you are
+stays `running`.
 
 ## Development
 
