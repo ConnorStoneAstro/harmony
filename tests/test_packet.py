@@ -5,7 +5,15 @@ import numpy as np
 import pytest
 from conftest import make_data_packet
 
-from harmony import DataPacket, Packet, ResultPacket, array_field
+from harmony import (
+    DataLoader,
+    DataPacket,
+    MockSceneDataPacket,
+    Packet,
+    ResultPacket,
+    SurveyDataPacket,
+    array_field,
+)
 
 
 def make_result(P=2, N=3, **fields):
@@ -20,6 +28,10 @@ def make_result(P=2, N=3, **fields):
 def full_data_packet(N=3, S=5, P=2):
     return make_data_packet(
         N=N,
+        cls=SurveyDataPacket,
+        instrumental_zeropoint=np.full(N, 27.0),
+        instrumental_zeropoint_uncertainty=np.full(N, 0.01),
+        gain=np.ones(N),
         point_source_flux=np.ones((P, N)),
         point_source_position=np.zeros((P, 2)),
         psf=np.ones((N, 5, 7), dtype=np.float32),
@@ -43,7 +55,7 @@ def full_data_packet(N=3, S=5, P=2):
 
 def test_optional_fields_default_to_none():
     packet = make_data_packet()
-    assert packet.psf is None and packet.nearby_star_cutouts is None
+    assert packet.psf is None and packet.sky is None
     assert make_result().zeropoint is None
 
 
@@ -95,7 +107,6 @@ def test_result_shape_errors(fields, message):
         {"mjd": np.zeros(4)},  # N differs
         {"crval": np.zeros(3)},
         {"CD": np.zeros((3, 2, 3))},
-        {"nearby_star_cutouts": np.ones((5, 4, 4)), "nearby_star_data_index": np.zeros(4)},
         {"psf": np.ones((3, 4, 5))},  # even psf size
         {"psf": np.ones((3, 5, 4))},
     ],
@@ -124,14 +135,86 @@ def test_custom_packet():
         Residuals(images=np.zeros((2, 3, 3)), rms=np.zeros(3))
 
 
+## Data packets of a dataset
+
+
+def mock_fields(N=3, factor=3):
+    return {
+        "cls": MockSceneDataPacket,
+        "N": N,
+        "psf": np.ones((N, 5, 7), dtype=np.float32),
+        "psf_oversampled": np.ones((N, 5 * factor, 7 * factor), dtype=np.float32),
+        "psf_oversampling": factor,
+        "psf_moffat_n": np.full(N, 3.0),
+        "psf_moffat_rd_pix": np.full(N, 5.0),
+        "psf_moffat_q": np.full(N, 0.9),
+        "psf_moffat_pa_rad": np.full(N, 0.5),
+    }
+
+
+def test_dataset_packets_are_data_packets():
+    """A fitter asks for `data_packet` and is given whichever one the loader made."""
+    for packet in (full_data_packet(), make_data_packet(**mock_fields())):
+        assert isinstance(packet, DataPacket) and packet.packet_key == "data_packet"
+    base = {f.name for f in dataclasses.fields(DataPacket)}
+    assert (
+        "gain" not in base and "nearby_star_cutouts" not in base and "psf_oversampled" not in base
+    )
+
+
+def test_survey_packet_shape_errors():
+    with pytest.raises(TypeError, match="gain"):
+        make_data_packet(cls=SurveyDataPacket)  # the instrumental calibration is required
+    with pytest.raises(ValueError, match="nearby_star_data_index"):
+        dataclasses.replace(full_data_packet(S=5), nearby_star_data_index=np.zeros(4))
+    with pytest.raises(ValueError, match="point_source_flux"):
+        dataclasses.replace(full_data_packet(N=3), point_source_flux=np.ones((2, 4)))
+
+
+def test_mock_scene_packet_shape_errors():
+    packet = make_data_packet(**mock_fields())
+    assert packet.psf_oversampled.shape == (3, 15, 21)
+    with pytest.raises(ValueError, match="psf_moffat_q"):
+        make_data_packet(**{**mock_fields(), "psf_moffat_q": np.ones(4)})
+    with pytest.raises(ValueError, match="psf_oversampling times the psf"):
+        make_data_packet(**{**mock_fields(), "psf_oversampling": 2})
+    with pytest.raises(TypeError, match="psf_oversampling"):
+        make_data_packet(**{k: v for k, v in mock_fields().items() if k != "psf_oversampling"})
+
+
+def test_mock_scene_packet_round_trip(tmp_path):
+    packet = make_data_packet(**mock_fields())
+    packet.save(tmp_path / "packet.h5")
+    loaded = MockSceneDataPacket.load(tmp_path / "packet.h5")
+    for f in dataclasses.fields(MockSceneDataPacket):
+        np.testing.assert_array_equal(getattr(packet, f.name), getattr(loaded, f.name))
+    assert loaded.psf_oversampling == 3 and type(loaded.psf_oversampling) is int
+
+
+def test_load_with_the_class_it_was_saved_from(tmp_path):
+    full_data_packet().save(tmp_path / "survey.h5")
+    with pytest.raises(ValueError, match="'gain'.*which a DataPacket does not have"):
+        DataPacket.load(tmp_path / "survey.h5")
+    with pytest.raises(ValueError, match="which a DataPacket does not have"):
+        DataLoader().run(tmp_path / "survey.h5")
+    loaded = DataLoader(packet="harmony.SurveyDataPacket").run(tmp_path / "survey.h5")
+    assert type(loaded) is SurveyDataPacket and loaded.nearby_star_cutouts.shape == (5, 4, 4)
+    # the other way round a required field is missing
+    make_data_packet().save(tmp_path / "base.h5")
+    assert type(DataLoader().run(tmp_path / "base.h5")) is DataPacket
+    with pytest.raises(TypeError, match="gain"):
+        SurveyDataPacket.load(tmp_path / "base.h5")
+
+
 ## Save and load
 
 
 def test_data_packet_round_trip(tmp_path):
     packet = full_data_packet()
     packet.save(tmp_path / "packet.h5")
-    loaded = DataPacket.load(tmp_path / "packet.h5")
-    for f in dataclasses.fields(DataPacket):
+    loaded = SurveyDataPacket.load(tmp_path / "packet.h5")
+    assert type(loaded) is SurveyDataPacket
+    for f in dataclasses.fields(SurveyDataPacket):
         original, copy = getattr(packet, f.name), getattr(loaded, f.name)
         np.testing.assert_array_equal(original, copy)
         assert type(original) is type(copy), f.name

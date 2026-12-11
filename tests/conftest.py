@@ -14,25 +14,22 @@ TESTS = Path(__file__).parent
 NAMES = ["SN0", "SN1", "SN2", "SN3"]
 
 
-def make_data_packet(N=3, H=8, W=6, seed=0, **fields):
+def make_data_packet(N=3, H=8, W=6, seed=0, cls=DataPacket, **fields):
     rng = np.random.default_rng(seed)
     base = {
         "data": rng.normal(size=(N, H, W)),
         "variance": np.ones((N, H, W)),
         "mask": np.zeros((N, H, W), dtype=bool),
         "band": "r",
-        "instrumental_zeropoint": np.full(N, 27.0),
-        "instrumental_zeropoint_uncertainty": np.full(N, 0.01),
         "ab_zeropoint": np.full(N, 31.4),
         "ab_zeropoint_uncertainty": np.full(N, 0.01),
-        "gain": np.ones(N),
         "mjd": 60000.0 + np.arange(N),
         "reference_image_flag": np.arange(N) == 0,
         "crval": np.array([150.0, 2.0]),
         "crpix": np.full((N, 2), 3.0),
         "CD": np.tile(5e-5 * np.eye(2), (N, 1, 1)),
     }
-    return DataPacket(**{**base, **fields})
+    return cls(**{**base, **fields})
 
 
 @pytest.fixture(autouse=True)

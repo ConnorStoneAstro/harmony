@@ -54,7 +54,8 @@ steps:
 
 load_data:
   constructor: harmony.DataLoader # Data loader class import dot path
-  settings: null # Dict of data loader specific settings
+  settings: # Dict of data loader specific settings
+    packet: harmony.DataPacket # class the data files were saved from, e.g. harmony.SurveyDataPacket
 
 light_curve_fitter:
   constructor: harmony.LightCurveFitter # Fitter class import dot path, your subclass goes here

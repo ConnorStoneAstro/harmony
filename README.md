@@ -90,7 +90,30 @@ stored under its `packet_key`, replacing an earlier one with the same key) or `N
 [data_packet.py](src/harmony/packet/data_packet.py) and
 [result_packet.py](src/harmony/packet/result_packet.py). Shapes are checked when a
 packet is created. Packets are saved as HDF5 with `packet.save(path)` and read
-with `DataPacket.load(path)`; each input data file is one saved `DataPacket`.
+with `DataPacket.load(path)`.
+
+`DataPacket` holds what every dataset provides. A dataset with more to offer has a
+subclass, and a fitter is given whichever one the loader of the pipeline makes,
+always under the name `data_packet`:
+
+| class | adds to `DataPacket` | made by |
+| --- | --- | --- |
+| `DataPacket` | | `harmony.DataLoader` |
+| `SurveyDataPacket` | instrumental zeropoint, gain, known point source fluxes, cutouts of nearby stars | `harmony.DataLoader` with `settings: {packet: harmony.SurveyDataPacket}` |
+| `MockSceneDataPacket` | oversampled PSF and its oversampling factor, Moffat parameters of the PSF | `harmony.MockSceneLoader` |
+
+Table: the data packets. `adds to DataPacket` are the fields only that class has,
+`made by` is the `load_data` constructor which returns it. `harmony.DataLoader`
+reads files saved with `packet.save(path)`, one packet per file, of the class
+named by its `packet` setting. `harmony.MockSceneLoader` reads the data files of
+the SMP challenge mock transient scenes as they are.
+
+A fitter which only uses the `DataPacket` fields runs on every dataset. Use
+`isinstance(data_packet, MockSceneDataPacket)` before reading the fields of a subclass.
+[configs/nersc_mock_scenes_v1.yaml](configs/nersc_mock_scenes_v1.yaml) is a
+config for the mock set on Perlmutter, to copy and fill in with your own fitter.
+Data in yet another format needs its own loader: a `Step` whose
+`run(self, data_path)` returns a `DataPacket` or a subclass of it.
 
 `zeropoint_calibration` is not implemented yet, it passes the result through.
 

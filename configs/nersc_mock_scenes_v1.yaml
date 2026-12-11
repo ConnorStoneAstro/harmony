@@ -1,0 +1,58 @@
+## harmony configuration for the SMP challenge mock set `mock_scenes_v1` on Perlmutter (NERSC):
+## 128 mocks, each one supernova in one band (g, r, i or z) as 15 to 70 cutouts of 27 x 27 pixels.
+## The set is described in /global/cfs/cdirs/lsst/groups/PLC/SMP_challenge/mock_scenes_v1/README.md
+##
+## Copy this file, fill in every entry marked TODO, then from a directory of your own
+## (e.g. under $SCRATCH, yaml does not expand $SCRATCH or ~ in the paths below):
+## ~$ python -m harmony.harmonize --config nersc_mock_scenes_v1.yaml
+## ~$ ./harmony_run.sh
+## ~$ python -m harmony.status
+
+# Where the tasks, job scripts, logs, status and results are written (null: the
+# directory harmonize is called from). The mock set itself is read only.
+output_directory: null
+
+task_builder:
+  constructor: harmony.task_builder
+  data:
+    # one task per mock and pipeline, named "<pipeline>/mock_XXX"
+    paths_dir: /global/cfs/cdirs/lsst/groups/PLC/SMP_challenge/mock_scenes_v1/data
+    pattern: "mock_*.h5"
+
+# One slurm array job per pipeline, on one GPU of a shared GPU node.
+job_builder:
+  constructor: harmony.slurm_array_job_builder
+  env_source:
+    my_fitter: /TODO/path/to/my_fitter_env.sh # activates the environment of the code, see below
+  tasks_per_job: 16 # 128 mocks in 8 array elements, the fitter is built once per element
+  rerun: false
+  slurm_account: null # null: your default NERSC account, otherwise the project to charge
+  max_concurrent: null # most array elements running at once
+  resources:
+    qos: shared # with `constraint: gpu` this is the shared GPU queue (not `gpu_shared`)
+    constraint: gpu
+    gpus: 1
+    cpus-per-task: 32 # the most a shared GPU job may ask for per GPU
+    time: "TODO" # walltime for tasks_per_job mocks, in quotes: "02:00:00"
+
+steps:
+  my_fitter: # TODO: name of your pipeline, results go to results/<this name>/mock_XXX.h5
+    - load_data
+    - light_curve_fitter
+    - save_result
+  # The mocks are already calibrated (AB zero point 31.4) and have no nearby stars,
+  # so there is no zeropoint_calibration step.
+
+load_data:
+  # reads a mock data file as a harmony.MockSceneDataPacket: a DataPacket with the
+  # oversampled PSF and the Moffat parameters of the PSF
+  constructor: harmony.MockSceneLoader
+  settings: null
+
+light_curve_fitter:
+  constructor: TODO.package.MyFitter # import dot path of your LightCurveFitter subclass
+  settings: null # dict of arguments for its __init__
+
+save_result:
+  constructor: harmony.SaveResult
+  settings: null

@@ -83,4 +83,10 @@ class Packet:
                     elif not is_array.get(name, True):
                         value = value.item()
                     kwargs[name] = value
+        unknown = sorted(set(kwargs) - is_array.keys())
+        if unknown:
+            raise ValueError(
+                f"{filepath} has fields {unknown} which a {cls.__name__} does not have, "
+                "load it with the packet class it was saved from"
+            )
         return cls(**kwargs)
