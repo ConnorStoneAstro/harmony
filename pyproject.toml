@@ -13,7 +13,8 @@ authors = [{ name = "Connor Stone" }]
 dependencies = ["numpy", "pyyaml", "h5py"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "pre-commit"]
+# astropy is for the tests of RubinButlerLoader, which imports it where the LSST pipelines bring it
+dev = ["pytest", "pytest-cov", "pre-commit", "astropy"]
 
 [tool.hatch.version]
 path = "src/harmony/__init__.py"
