@@ -99,11 +99,11 @@ def make_config(tmp_path, data_dir, env_source, out):
     return make
 
 
-def run_script(script, path="/usr/bin:/bin"):
+def run_script(script, path="/usr/bin:/bin", **env):
     """Run a generated script from a bare environment, as a fresh shell or slurm would."""
     return subprocess.run(
         ["bash", str(script)],
-        env={"PATH": path},
+        env={"PATH": path, **env},
         capture_output=True,
         text=True,
         timeout=120,

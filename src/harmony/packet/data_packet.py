@@ -42,6 +42,8 @@ class DataPacket(Packet):
     # sky left in each cutout: zero, with the uncertainty of the subtraction, if sky subtracted
     sky: np.ndarray | None = array_field("N", optional=True)
     sky_uncertainty: np.ndarray | None = array_field("N", optional=True)
+    # sky level which was already subtracted from each cutout, per pixel in the units of `data`
+    subtracted_sky: np.ndarray | None = array_field("N", optional=True)
 
     def __post_init__(self):
         super().__post_init__()

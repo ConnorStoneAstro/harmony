@@ -37,6 +37,7 @@ def full_data_packet(N=3, S=5, P=2):
         psf=np.ones((N, 5, 7), dtype=np.float32),
         sky=np.zeros(N),
         sky_uncertainty=np.ones(N),
+        subtracted_sky=np.full(N, 300.0),
         nearby_star_cutouts=np.ones((S, 4, 4)),
         nearby_star_variance=np.ones((S, 4, 4)),
         nearby_star_mask=np.zeros((S, 4, 4), dtype=bool),
@@ -55,7 +56,7 @@ def full_data_packet(N=3, S=5, P=2):
 
 def test_optional_fields_default_to_none():
     packet = make_data_packet()
-    assert packet.psf is None and packet.sky is None
+    assert packet.psf is None and packet.sky is None and packet.subtracted_sky is None
     assert make_result().zeropoint is None
 
 

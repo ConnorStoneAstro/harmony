@@ -9,6 +9,7 @@ TASKS_FILE = "harmony_tasks.yaml"
 COMPLETION_FILE = "harmony_task_completion.yaml"
 CONFIG_FILE = "harmony_config_snapshot.yaml"  # resolved copy of the user config, read by the jobs
 STATES = ("pending", "running", "success", "failed")
+KILLED = "Killed: the job ended while the task was running (out of memory, walltime, node failure?)"
 
 
 def resolve_import(dotted: str):

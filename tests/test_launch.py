@@ -12,7 +12,7 @@ from fitters import SumFitter
 from harmony import DataLoader, DataPacket, ResultPacket, SaveResult, Step, ZeropointCalibration
 from harmony.harmonize import harmonize
 from harmony.launch import build_steps, main, run_task
-from harmony.utils import read_status
+from harmony.utils import read_status, write_status
 
 
 def launch(out, *args):
@@ -104,6 +104,40 @@ def test_slurm_job_id_is_recorded(make_config, out, monkeypatch):
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "7")
     launch(out, "--task", "good/SN0")
     assert read_status(out, "good/SN0")["slurm_job"] == "1234_7"
+
+
+def test_canfar_session_is_recorded(make_config, out, monkeypatch):
+    harmonize(make_config())
+    launch(out, "--task", "good/SN0")
+    assert read_status(out, "good/SN0")["canfar_session"] is None
+    monkeypatch.setenv("HARMONY_CANFAR_SESSION", "harmony-good-20261214-120000-3")
+    launch(out, "--task", "good/SN1")
+    assert read_status(out, "good/SN1")["canfar_session"] == "harmony-good-20261214-120000-3"
+
+
+def test_a_restarted_canfar_job_does_not_repeat_its_tasks(make_config, out, monkeypatch, capsys):
+    """CANFAR runs a headless command again when its session was killed."""
+    harmonize(make_config({"good": {"fail_on": ["SN1"]}}, tasks_per_job=4))
+    monkeypatch.setenv("HARMONY_CANFAR_SESSION", "fits-1")
+    # the first attempt: SN0 succeeded, SN1 failed and the job was killed during SN2
+    write_status(out, "good/SN0", status="success", canfar_session="fits-1")
+    write_status(out, "good/SN1", status="failed", error="fit diverged", canfar_session="fits-1")
+    write_status(out, "good/SN2", status="running", canfar_session="fits-1", pid=1)
+    assert launch(out, "--pipeline", "good", "--job", "0") == 1
+    assert SumFitter.runs == 1  # only SN3
+    assert [read_status(out, f"good/{name}")["status"] for name in NAMES] == [
+        "success",
+        "failed",
+        "failed",
+        "success",
+    ]
+    assert read_status(out, "good/SN1")["error"] == "fit diverged"
+    assert read_status(out, "good/SN2")["error"].startswith("Killed")
+    assert "good/SN2: not repeated" in capsys.readouterr().out
+    # another session (a new harmonize) runs them again
+    monkeypatch.setenv("HARMONY_CANFAR_SESSION", "fits-again-1")
+    launch(out, "--pipeline", "good", "--job", "0")
+    assert read_status(out, "good/SN2")["status"] == "success"
 
 
 def test_bad_settings_fail_the_task(make_config, out):

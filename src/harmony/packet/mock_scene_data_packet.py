@@ -39,3 +39,24 @@ class MockSceneDataPacket(DataPacket):
                     f"MockSceneDataPacket.psf_oversampled has shape {self.psf_oversampled.shape}, "
                     f"expected {expected} pixels: psf_oversampling times the psf"
                 )
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class MockSceneV2DataPacket(DataPacket):
+    """
+    One of the SMP challenge mock transient scenes of version 2 (file format 2):
+    a DataPacket whose `psf` is the pipeline's PSF model of each cutout (the
+    effective PSF on the data pixels; these mocks have no oversampled PSF and no
+    Moffat profile), with what the pipeline reports about that model and the
+    host surface brightness measured under the transient. The new fields have
+    the names and conventions of the mock files, see the README.md of the mock set.
+    """
+
+    psf_fwhm_arcsec: np.ndarray = array_field("N")  # size the pipeline reports for the PSF model
+    psf_n_stars: np.ndarray = array_field("N")  # number of stars the PSF model was fitted to
+
+    # mean of the reference images in a circular aperture at the transient (its radius below),
+    # with its uncertainty. A measurement on noisy images: it can be negative on a faint host
+    host_sb_nJy_arcsec2: float
+    host_sb_err_nJy_arcsec2: float
+    host_sb_aperture_radius_arcsec: float

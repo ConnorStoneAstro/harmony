@@ -1,8 +1,12 @@
 import os
+import re
 import shlex
+import time
 from pathlib import Path
 
 from .utils import TASKS_FILE, collect_status, per_pipeline, read_yaml, write_yaml
+
+CANFAR_MAX_REPLICAS = 256  # most replicas the canfar client accepts for one session
 
 
 def _option(config, key, pipeline, default=None):
@@ -85,6 +89,123 @@ def slurm_array_job_builder(config):
         script = out / "jobs" / f"{pipeline}.slurm"
         script.write_text("\n".join(lines) + "\n")
         run.append(f"sbatch {shlex.quote(str(script))}")
+    _write_run_script(config, run)
+
+
+CANFAR_WAIT = r"""harmony_count() {
+    # how many sessions named $1 or $1-<replica> CANFAR has not finished; nothing if it does not answer
+    canfar ps --all --output json 2>/dev/null | python3 -c '
+import json, sys
+ended = ("Completed", "Succeeded", "Error", "Failed")
+names = [str(s.get("name")) for s in json.load(sys.stdin) if s.get("status") not in ended]
+print(sum(name == sys.argv[1] or name.startswith(sys.argv[1] + "-") for name in names))
+' "$1" 2>/dev/null
+}
+
+harmony_create() {
+    # harmony_create NAME canfar create ...: run the command, and again if CANFAR refused it (at
+    # most 5 times), unless the sessions NAME were made after all (a reply lost on the way back)
+    local name=$1 attempt
+    shift
+    for attempt in 1 2 3 4 5; do
+        echo "[$(date -u +%FT%TZ)] creating $name (attempt $attempt)"
+        "$@" && return 0
+        sleep "${HARMONY_POLL_SECONDS:-120}"
+        if [ "$(harmony_count "$name")" -gt 0 ] 2>/dev/null; then return 0; fi
+    done
+    echo "[$(date -u +%FT%TZ)] could not create $name: its jobs did not run"
+    return 1
+}
+
+harmony_wait() {
+    # block until CANFAR has no session left with the name $1 or $1-<replica>
+    local quiet=0 active
+    sleep "${HARMONY_POLL_SECONDS:-120}"
+    while [ "$quiet" -lt 2 ]; do  # twice in a row: a new session takes a moment to be listed
+        active=$(harmony_count "$1")
+        if [ "$active" = 0 ]; then quiet=$((quiet + 1)); else quiet=0; fi  # no answer: keep waiting
+        if [ "$quiet" -lt 2 ]; then sleep "${HARMONY_POLL_SECONDS:-120}"; fi
+    done
+    echo "[$(date -u +%FT%TZ)] the sessions $1 have ended"
+}"""
+
+
+def canfar_job_builder(config):
+    """
+    For the CANFAR science platform: headless sessions with a replica for each
+    job, harmony_run.sh creates them with the `canfar` client. `image` is the
+    container image of a pipeline, `resources` are options of `canfar create`
+    (cpu, memory, gpu, ...). Harmonize inside a CANFAR session, with the data
+    and the output directory under /arc.
+
+    Without `max_concurrent` all the jobs of a pipeline are one session. With
+    it they are submitted `max_concurrent` at a time, as one session after
+    another: harmony_run.sh waits for the jobs of a session to end before it
+    creates the next, so it has to stay running until the last one is done.
+    """
+    out = Path(config["output_directory"])
+    stamp = time.strftime("%Y%m%d-%H%M%S")  # sessions of a new harmonize call get new names
+    run = []
+    for pipeline, njobs in plan_jobs(config).items():
+        image = _option(config, "image", pipeline)
+        if not image:
+            raise ValueError(f"The canfar job builder needs an `image` for pipeline {pipeline!r}")
+        batch = int(_option(config, "max_concurrent", pipeline) or njobs)
+        if batch < 1:
+            raise ValueError(f"max_concurrent must be at least 1, got {batch}")
+        if min(batch, njobs) > CANFAR_MAX_REPLICAS:
+            raise ValueError(
+                f"Pipeline {pipeline!r} has {njobs} jobs, a CANFAR session has at most "
+                f"{CANFAR_MAX_REPLICAS} replicas: raise tasks_per_job or set max_concurrent"
+            )
+        default = re.sub(r"[^A-Za-z0-9-]", "-", f"harmony-{pipeline}")
+        name = f"{_option(config, 'job_name', pipeline, default)}-{stamp}"
+        if not re.fullmatch(r"[A-Za-z0-9-]+", name):
+            raise ValueError(f"CANFAR session names are letters, digits and hyphens: {name!r}")
+        script = out / "jobs" / f"{pipeline}.sh"
+        if re.search(r"\s", f"{script}{image}"):
+            raise ValueError(
+                f"No whitespace in the output directory or image for CANFAR: {script}, {image}"
+            )
+        log = f"{out}/logs/{pipeline}/${{session}}_$job.out"
+        body = _job_body(config, pipeline, '"$job"')
+        script.write_text(
+            "#!/bin/bash\n"
+            f"# Run one job of pipeline {pipeline} in a CANFAR headless session: "
+            "replica i runs job offset + i - 1\n"
+            f"session=${{HARMONY_SESSION:-{name}}}\n"
+            f"replicas=${{HARMONY_REPLICAS:-{njobs}}}\n"
+            "job=$(( ${HARMONY_JOB_OFFSET:-0} + ${REPLICA_ID:-1} - 1 ))\n"
+            # the name CANFAR gives this replica, harmony.status asks for it to find killed jobs
+            "export HARMONY_CANFAR_SESSION=$session\n"
+            '[ "$replicas" -gt 1 ] && export HARMONY_CANFAR_SESSION=$session-$REPLICA_ID\n'
+            f'echo "harmony: the output of this job goes to {log}"\n'
+            f'{{\n{body}\n}} >> "{log}" 2>&1\n'
+            # CANFAR runs a headless command again if it fails: the tasks report in their status files
+            "exit 0\n"
+        )
+        options = "".join(
+            f" --{key}" if value is None or value is True else f" --{key} {shlex.quote(str(value))}"
+            for key, value in dict(_option(config, "resources", pipeline, {})).items()
+        )
+        if batch >= njobs:
+            run.append(
+                f"canfar create --name {name} --replicas {njobs}{options} "
+                f"headless {image} -- bash {script}"
+            )
+            continue
+        if CANFAR_WAIT not in run:
+            run.insert(0, CANFAR_WAIT)
+        for i, offset in enumerate(range(0, njobs, batch), start=1):
+            replicas = min(batch, njobs - offset)
+            session = f"{name}-b{i}"
+            run.append(
+                f"harmony_create {session} "
+                f"canfar create --name {session} --replicas {replicas} --env HARMONY_SESSION={session} "
+                f"--env HARMONY_REPLICAS={replicas} --env HARMONY_JOB_OFFSET={offset}{options} "
+                f"headless {image} -- bash {script}"
+            )
+            run.append(f"harmony_wait {session}")
     _write_run_script(config, run)
 
 

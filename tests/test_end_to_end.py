@@ -21,6 +21,34 @@ done
 exit 0  # submitting succeeded, whatever the jobs did
 """
 
+FAKE_CANFAR = """#!/bin/bash
+# Stand-in for the canfar client. `canfar create`: run the command after -- once for every
+# replica, with the --env variables set. `canfar ps`: no session is left.
+if [ "$1" = "ps" ]; then
+    echo "$@" >> "$(dirname "$0")/ps_calls"
+    echo "[]"
+    exit 0
+fi
+# with a file refuse_create next to it: refuse that many creates first, as CANFAR sometimes does
+refuse="$(dirname "$0")/refuse_create"
+if [ -s "$refuse" ] && [ "$(cat "$refuse")" -gt 0 ]; then
+    echo $(( $(cat "$refuse") - 1 )) > "$refuse"
+    echo "Failed to create session(s)."
+    exit 1
+fi
+envs=()
+while [ "$1" != "--" ]; do
+    [ "$1" = "--replicas" ] && replicas=$2
+    [ "$1" = "--env" ] && envs+=("$2")
+    shift
+done
+shift
+for i in $(seq 1 "$replicas"); do
+    env "${envs[@]}" REPLICA_ID=$i REPLICA_COUNT=$replicas "$@"
+done
+exit 0  # creating the sessions succeeded, whatever the jobs did
+"""
+
 
 def states(out, pipeline):
     return [read_status(out, f"{pipeline}/{name}")["status"] for name in NAMES]
@@ -132,6 +160,39 @@ def test_slurm_run_with_a_stand_in_sbatch(make_config, out, tmp_path):
     assert ResultPacket.load(out / "results" / "codeA" / "SN3.h5").fitter_flags == {"in_env": True}
 
 
+def test_canfar_run_with_a_stand_in_canfar(make_config, out, tmp_path):
+    canfar = tmp_path / "bin" / "canfar"
+    canfar.parent.mkdir()
+    canfar.write_text(FAKE_CANFAR)
+    os.chmod(canfar, 0o755)
+    harmonize(
+        make_config(
+            {"codeA": None, "codeB": {"fail_on": ["SN3"]}},
+            constructor="harmony.canfar_job_builder",
+            image="images.canfar.net/skaha/astroml:24.07",
+            tasks_per_job={"codeA": 3, "codeB": 4},
+            resources={"cpu": 2, "memory": 8},
+        )
+    )
+    done = run_script(out / "harmony_run.sh", path=f"{canfar.parent}:/usr/bin:/bin")
+    assert done.returncode == 0, done.stderr
+    assert states(out, "codeA") == ["success"] * 4
+    assert states(out, "codeB") == ["success", "success", "success", "failed"]
+    # two replicas for codeA: CANFAR names them <name>-1 and <name>-2; one for codeB: <name>
+    name_a = read_status(out, "codeA/SN0")["canfar_session"].removesuffix("-1")
+    assert name_a.startswith("harmony-codeA-2")
+    assert read_status(out, "codeA/SN2")["canfar_session"] == f"{name_a}-1"
+    assert read_status(out, "codeA/SN3")["canfar_session"] == f"{name_a}-2"
+    name_b = read_status(out, "codeB/SN3")["canfar_session"]
+    assert name_b.startswith("harmony-codeB-2") and not name_b.endswith(("-1", "-2"))
+    # each replica has its own log file, the session's own output only points to it
+    log = out / "logs" / "codeA" / f"{name_a}_1.out"
+    assert "[harmony] codeA/SN3: success" in log.read_text()
+    assert f"harmony: the output of this job goes to {log}" in done.stdout
+    assert "fit diverged" in (out / "logs" / "codeB" / f"{name_b}_0.out").read_text()
+    assert ResultPacket.load(out / "results" / "codeA" / "SN3.h5").fitter_flags == {"in_env": True}
+
+
 def test_harmonize_command(make_config, out, capsys):
     config = make_config({"good": None, "other": None})
     assert harmonize_main(["--config", str(config)]) == 0
@@ -152,3 +213,33 @@ def test_harmonize_command(make_config, out, capsys):
         write_status(out, f"good/{name}", status="success")
     harmonize_main(["--config", str(config), "--rerun"])
     assert len(read_yaml(out / "jobs" / "good.yaml")) == 4
+
+
+def test_canfar_batches_with_a_stand_in_canfar(make_config, out, tmp_path):
+    canfar = tmp_path / "bin" / "canfar"
+    canfar.parent.mkdir()
+    canfar.write_text(FAKE_CANFAR)
+    os.chmod(canfar, 0o755)
+    (canfar.parent / "refuse_create").write_text("2")  # the first session is refused twice
+    harmonize(
+        make_config(
+            {"codeA": {"fail_on": ["SN1"]}},
+            constructor="harmony.canfar_job_builder",
+            image="images.canfar.net/skaha/astroml:24.07",
+            max_concurrent=3,
+        )
+    )
+    done = run_script(
+        out / "harmony_run.sh", path=f"{canfar.parent}:/usr/bin:/bin", HARMONY_POLL_SECONDS="0"
+    )
+    assert done.returncode == 0, done.stderr
+    assert states(out, "codeA") == ["success", "failed", "success", "success"]
+    # jobs 0 to 2 are the replicas of the first session, job 3 the only one of the second
+    sessions = [read_status(out, f"codeA/{name}")["canfar_session"] for name in NAMES]
+    name = sessions[0].removesuffix("-b1-1")
+    assert sessions == [f"{name}-b1-1", f"{name}-b1-2", f"{name}-b1-3", f"{name}-b2"]
+    assert (out / "logs" / "codeA" / f"{name}-b2_3.out").is_file()
+    # each session was waited for: asked at least twice before the next one was created
+    assert len((canfar.parent / "ps_calls").read_text().splitlines()) >= 4
+    assert f"creating {name}-b1 (attempt 3)" in done.stdout
+    assert f"the sessions {name}-b2 have ended" in done.stdout

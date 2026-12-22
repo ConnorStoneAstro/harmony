@@ -1,8 +1,10 @@
+import dataclasses
+
 import h5py
 import numpy as np
 import pytest
 
-from harmony import DataPacket, MockSceneDataPacket, MockSceneLoader
+from harmony import DataPacket, MockSceneDataPacket, MockSceneLoader, MockSceneV2DataPacket
 from harmony.harmonize import harmonize
 from harmony.launch import main
 from harmony.packet.result_packet import ResultPacket
@@ -42,12 +44,32 @@ def write_mock(path, transient=TRANSIENT, seed=0):
         h5["psf_oversampled"] = np.full((N, 15, 15), 1 / 225)
         h5["epochs/mjd"] = 62000.0 + np.arange(N)
         h5["epochs/is_template"] = np.arange(N) < 2
-        h5["epochs/sky_level_nJy_pix"] = np.full(N, 300.0)
+        h5["epochs/sky_level_nJy_pix"] = 300.0 + np.arange(N)
         h5["epochs/transient_col"], h5["epochs/transient_row"] = pixel.T
         h5["epochs/five_sigma_depth_mag"] = np.full(N, 24.0)  # a column the packet does not take
         for i, name in enumerate(MOFFAT):
             h5[f"epochs/{name}"] = i + rng.uniform(size=N)
         h5["wcs/cd"], h5["wcs/crpix"], h5["wcs/crtan"] = cd, crpix, crtan
+    return pixel
+
+
+def write_mock_v2(path, **kwargs):
+    """The same in the layout of mock_scenes_v2: a pipeline PSF model with its size and
+    star count, no oversampled PSF or Moffat parameters, the measured host surface brightness."""
+    pixel = write_mock(path, **kwargs)
+    with h5py.File(path, "a") as h5:
+        del h5["psf_oversampled"], h5.attrs["psf_oversampling"]
+        for name in MOFFAT:
+            del h5[f"epochs/{name}"]
+        h5.attrs.update(
+            format_version="2.0",
+            host_sb_nJy_arcsec2=-12.5,  # a faint host can measure negative
+            host_sb_err_nJy_arcsec2=40.0,
+            host_sb_aperture_radius_arcsec=1.3,
+            host_sb_mag_arcsec2=np.nan,  # an attribute the packet does not take
+        )
+        h5["epochs/psf_fwhm_arcsec"] = 0.9 + 0.1 * np.arange(N)
+        h5["epochs/psf_n_stars"] = 100 + np.arange(N)
     return pixel
 
 
@@ -64,7 +86,8 @@ def test_fields(tmp_path):
     np.testing.assert_array_equal(packet.ab_zeropoint, 31.4)
     np.testing.assert_array_equal(packet.ab_zeropoint_uncertainty, 0)
     np.testing.assert_array_equal(packet.sky, 0)
-    np.testing.assert_allclose(packet.sky_uncertainty, 3.0)
+    np.testing.assert_array_equal(packet.subtracted_sky, 300.0 + np.arange(N))
+    np.testing.assert_allclose(packet.sky_uncertainty, 0.01 * packet.subtracted_sky)
     assert type(packet) is MockSceneDataPacket and isinstance(packet, DataPacket)
 
 
@@ -82,6 +105,34 @@ def test_psf_fields(tmp_path):
     packet.save(tmp_path / "packet.h5")
     loaded = MockSceneDataPacket.load(tmp_path / "packet.h5")
     np.testing.assert_array_equal(loaded.psf_moffat_pa_rad, packet.psf_moffat_pa_rad)
+
+
+def test_format_2(tmp_path):
+    """A mock_scenes_v2 file gives a MockSceneV2DataPacket: the fields every mock has, read
+    as from a format 1 file, and those of its own."""
+    pixel = write_mock_v2(tmp_path / "v2" / "mock_000.h5")
+    write_mock(tmp_path / "v1" / "mock_000.h5")
+    packet = MockSceneLoader().run(tmp_path / "v2" / "mock_000.h5")
+    first = MockSceneLoader().run(tmp_path / "v1" / "mock_000.h5")
+    assert type(packet) is MockSceneV2DataPacket and isinstance(packet, DataPacket)
+    assert type(first) is MockSceneDataPacket and not hasattr(packet, "psf_oversampled")
+    for f in dataclasses.fields(DataPacket):
+        np.testing.assert_array_equal(getattr(packet, f.name), getattr(first, f.name))
+    np.testing.assert_allclose(packet.psf_fwhm_arcsec, 0.9 + 0.1 * np.arange(N))
+    np.testing.assert_array_equal(packet.psf_n_stars, 100 + np.arange(N))
+    assert (packet.host_sb_nJy_arcsec2, packet.host_sb_err_nJy_arcsec2) == (-12.5, 40.0)
+    assert packet.host_sb_aperture_radius_arcsec == 1.3
+    offset = (packet.point_source_position[0] - packet.crval) * [np.cos(np.deg2rad(-36.5)), 1]
+    found = packet.crpix + np.linalg.solve(packet.CD, np.tile(offset, (N, 1))[..., None])[..., 0]
+    np.testing.assert_allclose(found, pixel, atol=1e-5)
+    packet.save(tmp_path / "packet.h5")
+    loaded = MockSceneV2DataPacket.load(tmp_path / "packet.h5")
+    for f in dataclasses.fields(MockSceneV2DataPacket):
+        np.testing.assert_array_equal(getattr(packet, f.name), getattr(loaded, f.name))
+    assert type(loaded.host_sb_nJy_arcsec2) is float
+    with pytest.raises(TypeError, match="host_sb_nJy_arcsec2"):
+        base = {f.name: getattr(first, f.name) for f in dataclasses.fields(DataPacket)}
+        MockSceneV2DataPacket(**base)
 
 
 def test_wcs(tmp_path):

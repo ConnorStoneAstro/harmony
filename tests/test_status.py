@@ -1,5 +1,6 @@
 """Tasks left as "running" by a job which was killed are found and marked as failed."""
 
+import json
 import os
 import signal
 import socket
@@ -186,3 +187,93 @@ def test_slurm_is_only_asked_when_needed(make_config, out, squeue, dead_pid):
     running(out, "good/SN2", hostname=socket.gethostname(), pid=dead_pid)
     assert list(states(out).values()) == ["success", "failed", "failed", "pending"]
     assert not (script.parent / "squeue.args").exists()
+
+
+## CANFAR sessions
+
+
+@pytest.fixture
+def canfar(tmp_path, monkeypatch):
+    """Put a stand-in canfar on the PATH whose `ps` lists the given {session name: status}."""
+
+    def install(sessions=None, output=None, fails=False):
+        script = tmp_path / "bin" / "canfar"
+        script.parent.mkdir(exist_ok=True)
+        if output is None:
+            listed = [
+                {"id": f"id{i}", "name": name, "status": status, "type": "headless"}
+                for i, (name, status) in enumerate((sessions or {}).items())
+            ]
+            output = json.dumps(listed)
+        (script.parent / "canfar.out").write_text(output)
+        last = "exit 1" if fails else 'cat "$0.out"'
+        script.write_text(f'#!/bin/bash\necho "$@" > "$0.args"\n{last}\n')
+        os.chmod(script, 0o755)
+        monkeypatch.setenv("PATH", f"{script.parent}:{os.environ['PATH']}")
+        return script
+
+    return install
+
+
+def test_canfar_session_which_ended(make_config, out, canfar):
+    harmonize(make_config())
+    script = canfar({"fit-1": "Running", "fit-2": "Failed", "fit-3": "Pending", "other": "Running"})
+    # the container of a session has its own hostname and pids, CANFAR is asked instead
+    running(out, "good/SN0", canfar_session="fit-1", hostname=socket.gethostname(), pid=1)
+    running(out, "good/SN1", canfar_session="fit-2", hostname=socket.gethostname(), pid=os.getpid())
+    running(out, "good/SN2", canfar_session="fit-3")
+    running(out, "good/SN3", canfar_session="fit-4")  # ended more than an hour ago: not listed
+    assert states(out) == {
+        "good/SN0": "running",
+        "good/SN1": "failed",
+        "good/SN2": "running",
+        "good/SN3": "failed",
+    }
+    assert read_status(out, "good/SN1")["error"] == KILLED
+    assert read_status(out, "good/SN3")["canfar_session"] == "fit-4"
+    assert (script.parent / "canfar.args").read_text().split() == [
+        "ps",
+        "--all",
+        "--output",
+        "json",
+    ]
+
+
+@pytest.mark.parametrize("status", ["Completed", "Succeeded", "Error", "Failed"])
+def test_canfar_ended_statuses(make_config, out, canfar, status):
+    harmonize(make_config())
+    canfar({"fit": status, "fit-1": "Terminating"})
+    running(out, "good/SN0", canfar_session="fit")
+    running(out, "good/SN1", canfar_session="fit-1")  # not known to have ended yet
+    assert list(states(out).values())[:2] == ["failed", "running"]
+
+
+def test_canfar_cannot_be_asked(make_config, out, canfar, monkeypatch, tmp_path):
+    harmonize(make_config())
+    running(out, "good/SN0", canfar_session="fit-1")
+    canfar(fails=True)  # e.g. the certificate expired
+    assert states(out)["good/SN0"] == "running"
+    canfar(output="Not authenticated")  # anything but the list of sessions
+    assert states(out)["good/SN0"] == "running"
+    canfar(output='{"code": "transport.failure"}')
+    assert states(out)["good/SN0"] == "running"
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))  # no canfar client at all
+    assert states(out)["good/SN0"] == "running"
+    assert read_status(out, "good/SN0")["status"] == "running"
+
+
+def test_no_canfar_session_left(make_config, out, canfar):
+    harmonize(make_config())
+    running(out, "good/SN0", canfar_session="fit-1")
+    canfar({})
+    assert states(out)["good/SN0"] == "failed"
+
+
+def test_each_queue_is_only_asked_when_needed(make_config, out, canfar, squeue):
+    harmonize(make_config())
+    canfar_script, squeue_script = canfar({}), squeue()
+    running(out, "good/SN0", slurm_job="1234_0")
+    write_status(out, "good/SN1", status="success", canfar_session="fit-1")
+    assert states(out)["good/SN0"] == "failed"
+    assert (squeue_script.parent / "squeue.args").exists()
+    assert not (canfar_script.parent / "canfar.args").exists()

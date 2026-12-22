@@ -35,6 +35,10 @@ files = ["src"]
 module = "h5py.*" # h5py has no type stubs
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["lsst.*", "astropy.*"] # only imported by RubinButlerLoader, where the LSST pipelines are
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]

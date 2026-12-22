@@ -2,7 +2,7 @@
 
 Orchestrator for running several supernova light curve fitting codes on the same
 datasets. Each code runs as its own jobs in its own environment; harmony builds
-the list of tasks, writes the job scripts (slurm or plain bash), and tracks which
+the list of tasks, writes the job scripts (slurm, CANFAR or plain bash), and tracks which
 tasks finished and where their results are.
 
 ## Install
@@ -100,24 +100,52 @@ always under the name `data_packet`:
 | --- | --- | --- |
 | `DataPacket` | | `harmony.DataLoader` |
 | `SurveyDataPacket` | instrumental zeropoint, gain, known point source fluxes, cutouts of nearby stars | `harmony.DataLoader` with `settings: {packet: harmony.SurveyDataPacket}` |
-| `MockSceneDataPacket` | oversampled PSF and its oversampling factor, Moffat parameters of the PSF | `harmony.MockSceneLoader` |
+| `MockSceneDataPacket` | oversampled PSF and its oversampling factor, Moffat parameters of the PSF | `harmony.MockSceneLoader` on `mock_scenes_v1` |
+| `MockSceneV2DataPacket` | size and number of stars of the pipeline's PSF model, measured host surface brightness at the transient | `harmony.MockSceneLoader` on `mock_scenes_v2` |
 
 Table: the data packets. `adds to DataPacket` are the fields only that class has,
 `made by` is the `load_data` constructor which returns it. `harmony.DataLoader`
 reads files saved with `packet.save(path)`, one packet per file, of the class
 named by its `packet` setting. `harmony.MockSceneLoader` reads the data files of
-the SMP challenge mock transient scenes as they are.
+the SMP challenge mock transient scenes as they are, and makes the packet of the
+file's format.
 
 A fitter which only uses the `DataPacket` fields runs on every dataset. Use
 `isinstance(data_packet, MockSceneDataPacket)` before reading the fields of a subclass.
-[configs/nersc_mock_scenes_v1.yaml](configs/nersc_mock_scenes_v1.yaml) is a
-config for the mock set on Perlmutter, to copy and fill in with your own fitter.
+[configs/nersc_mock_scenes_v1.yaml](configs/nersc_mock_scenes_v1.yaml) and
+[configs/nersc_mock_scenes_v2.yaml](configs/nersc_mock_scenes_v2.yaml) are
+configs for the mock sets on Perlmutter, to copy and fill in with your own fitter.
 Data in yet another format needs its own loader: a `Step` whose
 `run(self, data_path)` returns a `DataPacket` or a subclass of it.
 
 `zeropoint_calibration` is not implemented yet, it passes the result through.
 
-## Running on slurm or on your own computer
+### Data which is read on demand: Rubin visit images
+
+Not every dataset is one file per task. `harmony.target_task_builder` makes one
+task per row of a csv table of targets, and `harmony.RubinButlerLoader` reads the
+cutouts of each target from the visit images of a Rubin Butler (by default Data
+Preview 2 on the Butler server of the Rubin Science Platform) as a
+`RubinDataPacket`: a `DataPacket` with the visit, detector, seeing and depth of
+every cutout. The pipeline's environment needs the LSST Science Pipelines.
+
+```yaml
+task_builder:
+  constructor: harmony.target_task_builder
+  targets: path/to/targets.csv # columns: target, ra, dec, band, t0, t1 (+ any others)
+
+load_data:
+  constructor: harmony.RubinButlerLoader
+  settings:
+    token_file: ~/.rsp_token # RSP access token with the read:image scope
+    max_reference_images: 20 # of the visits outside the window (t0, t1), the best by seeing and depth
+    cache_directory: path/to/cutouts # optional: keep each packet, and reuse it
+```
+
+`target` names the task (`<pipeline>/<target>`) and its result file; every column
+of the table is passed to the steps which ask for it by name in `run`.
+
+## Running on slurm, CANFAR or your own computer
 
 Set `job_builder: constructor:` to one of
 
@@ -126,11 +154,54 @@ Set `job_builder: constructor:` to one of
   `max_concurrent` limits how many array elements run at once.
 - `harmony.bash_job_builder`: bash scripts, `harmony_run.sh` runs them with at
   most `max_parallel` jobs at once (over all pipelines).
+- `harmony.canfar_job_builder`: one headless session per pipeline on the
+  [CANFAR science platform](https://www.opencadc.org/canfar/latest/), with a
+  replica for each job, see below.
 
-For both, `env_source` is a script that is sourced to enter the environment of a
+For all of them, `env_source` is a script that is sourced to enter the environment of a
 pipeline, and `tasks_per_job` runs several tasks one after another in each job.
 Every `job_builder` option can be a single value, or a dict with a value for each
 pipeline.
+
+### CANFAR
+
+```yaml
+job_builder:
+  constructor: harmony.canfar_job_builder
+  image: images.canfar.net/my_project/my_fitter:1.0 # the environment of the pipeline
+  tasks_per_job: 4
+  resources: # options of `canfar create`
+    cpu: 8
+    memory: 32 # GB
+    gpu: 1
+```
+
+- The environment of a pipeline is its container `image`, which needs the code,
+  harmony and bash. `env_source` is optional here, for what is left to set up
+  inside the container.
+- Call `harmony.harmonize`, `harmony_run.sh` and `harmony.status` inside a CANFAR
+  session (a notebook or desktop terminal) with the `canfar` client, and keep the
+  data and the output directory under `/arc`: the jobs see the same paths.
+  No whitespace in the path of the output directory.
+- A session has at most 256 replicas, so without `max_concurrent` a pipeline can
+  have at most 256 jobs: raise `tasks_per_job` for more tasks.
+- CANFAR starts sessions in the order they were asked for, so a large submission
+  holds up everybody behind it. With `max_concurrent: 40` the jobs of a pipeline
+  are submitted 40 at a time: `harmony_run.sh` creates a session of 40 replicas,
+  asks `canfar ps` every two minutes (`HARMONY_POLL_SECONDS`) until none of them
+  is left, then creates the next. It has to keep running until the last session
+  is done (`nohup bash harmony_run.sh > harmony_run.log 2>&1 &`); if it is
+  stopped, harmonize again and run the new `harmony_run.sh`: tasks which
+  succeeded are not submitted again.
+- CANFAR runs the command of a headless session again when it fails or is killed
+  (out of memory). The job scripts therefore always end with status 0, and a
+  restarted job does not repeat its tasks: one which was running when the job was
+  killed is marked failed. The state of every task is in `status/`, not in
+  CANFAR's own state of the session.
+- Without `cpu` and `memory` a session is "flexible": it starts sooner, but CANFAR
+  then sets `OMP_NUM_THREADS` and its relatives to 1. Set them in `env_source` to use more cores.
+- CANFAR shows the output of a session for an hour after it ends. The output of
+  each job is written to `logs/` instead, and is kept.
 
 To debug one task, run it by hand inside its environment:
 
@@ -147,7 +218,7 @@ python -m harmony.launch --output_directory path/to/output --task my_pipeline/SN
 | `harmony_run.sh` | starts all the jobs |
 | `jobs/<pipeline>.slurm` or `.sh` | job script of a pipeline |
 | `jobs/<pipeline>.yaml` | the task names run by each job index |
-| `logs/<pipeline>/` | output of each job (`<array job id>_<index>.out` or `job_<index>.out`) |
+| `logs/<pipeline>/` | output of each job (`<array job id>_<index>.out`, `job_<index>.out` or `<session name>_<index>.out`) |
 | `status/<pipeline>/<stem>.yaml` | status of one task, written by the task itself |
 | `results/<pipeline>/<stem>.h5` | the saved `ResultPacket` |
 | `harmony_task_completion.yaml` | all the statuses and their counts, updated by `harmony.status` and `harmony.harmonize` |
@@ -156,13 +227,13 @@ Table: files in the output directory. `<stem>` is the data file name without its
 
 A task status is `pending` (not started), `running`, `success` or `failed`; a
 failed task records the step that failed, the error and its traceback, and a
-finished task records the time taken by each step. Each task also records the computer, process id and slurm job it ran in.
+finished task records the time taken by each step. Each task also records the computer, process id and slurm job or CANFAR session it ran in.
 
 A job which is killed outright (out of memory, node failure) cannot report, and
 leaves its task as `running`. `harmony.status` and `harmony.harmonize` find these
 and mark them `failed`: for slurm jobs by asking `squeue` whether the job is
-still in the queue, otherwise by checking the process when called on the
-computer which ran it. A task whose job cannot be checked from where you are
+still in the queue, for CANFAR by asking `canfar ps` whether the session has
+ended, otherwise by checking the process when called on the computer which ran it. A task whose job cannot be checked from where you are
 stays `running`.
 
 ## Development

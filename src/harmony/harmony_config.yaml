@@ -22,6 +22,7 @@ task_builder:
 job_builder:
   # harmony.slurm_array_job_builder: one slurm array job per pipeline
   # harmony.bash_job_builder: bash scripts to run on a personal computer
+  # harmony.canfar_job_builder: one headless session per pipeline on the CANFAR science platform
   constructor: harmony.slurm_array_job_builder # import dot path
   env_source: # script which is sourced to enter the environment of the pipeline
     pipeline1: path/to/env_source.sh
@@ -31,13 +32,19 @@ job_builder:
   # Only for harmony.slurm_array_job_builder
   slurm_account: null # Slurm account to charge
   job_name:
-    pipeline1: harmony1 # default: harmony_<pipeline>
-  max_concurrent: null # most array elements running at once (the %N of --array)
+    pipeline1: harmony1 # default: harmony_<pipeline> (canfar: harmony-<pipeline>, no underscores)
+  # most jobs running at once: the %N of --array for slurm; for canfar the jobs are submitted
+  # this many at a time, the next session when the one before has ended
+  max_concurrent: null
   resources: # any sbatch options
     pipeline1:
       qos: regular
       time: "01:00:00" # keep the quotes, yaml reads a bare 1:00:00 as the number 3600
       gpus-per-task: "1:A100"
+
+  # Only for harmony.canfar_job_builder (which also uses job_name, and resources
+  # as options of `canfar create`: cpu, memory in GB, gpu)
+  image: null # container image of the pipeline, e.g. images.canfar.net/skaha/astroml:24.07
 
   # Only for harmony.bash_job_builder
   max_parallel: 1 # most jobs running at once, over all pipelines

@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 
 import pytest
@@ -204,3 +205,140 @@ def test_bash_scripts(make_config, out, env_source):
 def test_bash_runs_one_job_at_a_time_by_default(make_config, out):
     harmonize(make_config())
     assert "xargs -P 1 " in (out / "harmony_run.sh").read_text()
+
+
+## CANFAR
+
+CANFAR = "harmony.canfar_job_builder"
+IMAGE = "images.canfar.net/skaha/astroml:24.07"
+
+
+def canfar_name(out, pipeline="good"):
+    """The session name of a pipeline, taken from harmony_run.sh: <job name>-<date>-<time>."""
+    for line in (out / "harmony_run.sh").read_text().splitlines():
+        if line.endswith(f"jobs/{pipeline}.sh"):
+            return line.split()[line.split().index("--name") + 1]
+    raise AssertionError(f"no session is created for {pipeline}")
+
+
+def test_canfar_scripts(make_config, out, env_source):
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, tasks_per_job=2))
+    name = canfar_name(out)
+    assert re.fullmatch(r"harmony-good-\d{8}-\d{6}", name)
+    assert (out / "harmony_run.sh").read_text().splitlines() == [
+        "#!/bin/bash",
+        f"canfar create --name {name} --replicas 2 headless {IMAGE} -- bash {out}/jobs/good.sh",
+    ]
+    log = f"{out}/logs/good/${{session}}_$job.out"
+    assert (out / "jobs" / "good.sh").read_text().splitlines()[2:] == [
+        f"session=${{HARMONY_SESSION:-{name}}}",
+        "replicas=${HARMONY_REPLICAS:-2}",
+        "job=$(( ${HARMONY_JOB_OFFSET:-0} + ${REPLICA_ID:-1} - 1 ))",
+        "export HARMONY_CANFAR_SESSION=$session",
+        '[ "$replicas" -gt 1 ] && export HARMONY_CANFAR_SESSION=$session-$REPLICA_ID',
+        f'echo "harmony: the output of this job goes to {log}"',
+        "{",
+        f"source {env_source} || exit 1",
+        f'python -m harmony.launch --output_directory {out} --pipeline good --job "$job"',
+        f'}} >> "{log}" 2>&1',
+        "exit 0",  # CANFAR runs a failed headless command again
+    ]
+    assert (out / "logs" / "good").is_dir()
+    assert_valid_bash(out / "jobs" / "good.sh")
+    assert_valid_bash(out / "harmony_run.sh")
+
+
+def test_canfar_options_for_each_pipeline(make_config, out):
+    harmonize(
+        make_config(
+            {"cpu_code": None, "gpu.code": None},
+            constructor=CANFAR,
+            env_source=None,
+            tasks_per_job={"cpu_code": 4, "gpu.code": 1},
+            image={"cpu_code": IMAGE, "gpu.code": "images.canfar.net/proj/fit:1.2"},
+            job_name={"gpu.code": "gpufit"},
+            resources={
+                "cpu_code": {"cpu": 8, "memory": 32},
+                "gpu.code": {"gpu": 1, "private": None},
+            },
+        )
+    )
+    cpu, gpu = canfar_name(out, "cpu_code"), canfar_name(out, "gpu.code")
+    # session names only take letters, digits and hyphens
+    assert cpu.startswith("harmony-cpu-code-2") and gpu.startswith("gpufit-2")
+    run = (out / "harmony_run.sh").read_text().splitlines()[1:]
+    assert run == [
+        (
+            f"canfar create --name {cpu} --replicas 1 --cpu 8 --memory 32 "
+            f"headless {IMAGE} -- bash {out}/jobs/cpu_code.sh"
+        ),
+        (
+            f"canfar create --name {gpu} --replicas 4 --gpu 1 --private "
+            f"headless images.canfar.net/proj/fit:1.2 -- bash {out}/jobs/gpu.code.sh"
+        ),
+    ]
+    # a single replica keeps the name of the session, several get -1, -2, ...
+    script = (out / "jobs" / "cpu_code.sh").read_text()
+    assert f"session=${{HARMONY_SESSION:-{cpu}}}\nreplicas=${{HARMONY_REPLICAS:-1}}\n" in script
+    script = (out / "jobs" / "gpu.code.sh").read_text()
+    assert f"session=${{HARMONY_SESSION:-{gpu}}}\nreplicas=${{HARMONY_REPLICAS:-4}}\n" in script
+    assert "source" not in script
+
+
+def test_canfar_batches(make_config, out):
+    """With max_concurrent the jobs are submitted as one session after another."""
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, max_concurrent=3, resources={"gpu": 1}))
+    run = (out / "harmony_run.sh").read_text()
+    assert_valid_bash(out / "harmony_run.sh")
+    lines = [
+        line for line in run.splitlines() if line.startswith(("harmony_create ", "harmony_wait "))
+    ]
+    name = lines[0].split()[1].removesuffix("-b1")
+    assert re.fullmatch(r"harmony-good-\d{8}-\d{6}", name)
+    tail = f"--gpu 1 headless {IMAGE} -- bash {out}/jobs/good.sh"
+    assert lines == [
+        (
+            f"harmony_create {name}-b1 canfar create --name {name}-b1 --replicas 3 --env HARMONY_SESSION={name}-b1 "
+            f"--env HARMONY_REPLICAS=3 --env HARMONY_JOB_OFFSET=0 {tail}"
+        ),
+        f"harmony_wait {name}-b1",
+        (
+            f"harmony_create {name}-b2 canfar create --name {name}-b2 --replicas 1 --env HARMONY_SESSION={name}-b2 "
+            f"--env HARMONY_REPLICAS=1 --env HARMONY_JOB_OFFSET=3 {tail}"
+        ),
+        f"harmony_wait {name}-b2",
+    ]
+    assert run.count("harmony_wait() {") == run.count("harmony_create() {") == 1
+    # jobs which fit in one batch are one session, as without max_concurrent
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, max_concurrent=4))
+    assert "harmony_wait" not in (out / "harmony_run.sh").read_text()
+    with pytest.raises(ValueError, match="max_concurrent must be at least 1"):
+        harmonize(make_config(constructor=CANFAR, image=IMAGE, max_concurrent=-1))
+
+
+def test_canfar_rerun(make_config, out):
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, rerun=True))
+    assert '--job "$job" --force\n' in (out / "jobs" / "good.sh").read_text()
+
+
+def test_canfar_errors(make_config, out, tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="needs an `image` for pipeline 'good'"):
+        harmonize(make_config(constructor=CANFAR))
+    with pytest.raises(ValueError, match="letters, digits and hyphens: 'my_fits-"):
+        harmonize(make_config(constructor=CANFAR, image=IMAGE, job_name="my_fits"))
+    with pytest.raises(ValueError, match="No whitespace"):
+        harmonize(make_config(constructor=CANFAR, image=IMAGE, output=tmp_path / "my runs"))
+    monkeypatch.setattr("harmony.job_builder.CANFAR_MAX_REPLICAS", 3)
+    with pytest.raises(ValueError, match="has 4 jobs.*at most 3 replicas: raise tasks_per_job"):
+        harmonize(make_config(constructor=CANFAR, image=IMAGE))
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, max_concurrent=2))  # batches of 2 fit
+    harmonize(make_config(constructor=CANFAR, image=IMAGE, tasks_per_job=2))  # 2 jobs fit
+
+
+def test_canfar_nothing_to_run(make_config, out):
+    config = make_config(constructor=CANFAR, image=IMAGE)
+    harmonize(config)
+    for name in NAMES:
+        write_status(out, f"good/{name}", status="success")
+    harmonize(config)
+    assert "canfar" not in (out / "harmony_run.sh").read_text()

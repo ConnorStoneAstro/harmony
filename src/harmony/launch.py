@@ -18,7 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from .packet.harmony_packet import Packet
-from .utils import CONFIG_FILE, TASKS_FILE, read_status, read_yaml, resolve_import, write_status
+from .utils import (
+    CONFIG_FILE,
+    KILLED,
+    TASKS_FILE,
+    read_status,
+    read_yaml,
+    resolve_import,
+    write_status,
+)
 
 
 def build_steps(config, pipeline) -> list:
@@ -62,7 +70,7 @@ def run_task(context: dict, steps: list, record: dict):
 
 
 def _terminated(signum, frame):
-    # slurm sends SIGTERM before killing a job, raise so that the task gets marked as failed
+    # slurm and CANFAR send SIGTERM before killing a job, raise so the task gets marked as failed
     sys.exit("terminated by SIGTERM (walltime limit or cancelled job)")
 
 
@@ -88,9 +96,26 @@ def main(argv=None) -> int:
 
     steps = {}  # built once per pipeline, shared by all the tasks of this job
     failed = False
+    session = os.environ.get("HARMONY_CANFAR_SESSION")
     for name in names:
-        if not args.force and read_status(out, name)["status"] == "success":
+        previous = read_status(out, name)
+        if not args.force and previous["status"] == "success":
             print(f"[harmony] {name}: already complete, skipping", flush=True)
+            continue
+        if (
+            session
+            and previous.get("canfar_session") == session
+            and previous["status"] != "pending"
+        ):
+            # CANFAR started this job again (it was killed, e.g. out of memory): a task
+            # which was running then would take the job down again, so it is not repeated
+            if previous["status"] == "running":
+                kept = {k: v for k, v in previous.items() if k != "task"}
+                write_status(out, name, **{**kept, "status": "failed", "error": KILLED})
+            print(
+                f"[harmony] {name}: not repeated, this job ran it before it restarted", flush=True
+            )
+            failed = True
             continue
         print(f"[harmony] {name}: start", flush=True)
         slurm_ids = map(os.environ.get, ("SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID"))
@@ -100,6 +125,7 @@ def main(argv=None) -> int:
             "hostname": socket.gethostname(),
             "pid": os.getpid(),
             "slurm_job": "_".join(filter(None, slurm_ids)) or None,
+            "canfar_session": os.environ.get("HARMONY_CANFAR_SESSION"),
         }
         write_status(out, name, **record)
         start = time.perf_counter()
